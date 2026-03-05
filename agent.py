@@ -48,8 +48,8 @@ class ReActPhase(Enum):
 class ReActStep:
     phase: ReActPhase
     content: str
-    tool_name: str = None
-    tool_args: dict = None
+    tool_name: str | None = None
+    tool_args: dict | None = None
 
 
 def _ok(data: dict) -> str:
@@ -152,7 +152,9 @@ def write_file(
 
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding=encoding)
-        return _ok({"path": str(target.relative_to(WORKSPACE_ROOT)), "bytes": len(content)})
+        return _ok(
+            {"path": str(target.relative_to(WORKSPACE_ROOT)), "bytes": len(content)}
+        )
     except Exception as e:
         return _err(str(e), "请确认路径在工作目录内，且目标文件可写。")
 
@@ -176,32 +178,41 @@ def list_dir(path: str = ".", recursive: bool = False, max_entries: int = 200):
             rel = p.relative_to(WORKSPACE_ROOT)
             entries.append({"path": str(rel), "type": "dir" if p.is_dir() else "file"})
 
-        return _ok({"path": str(target.relative_to(WORKSPACE_ROOT)), "entries": entries})
+        return _ok(
+            {"path": str(target.relative_to(WORKSPACE_ROOT)), "entries": entries}
+        )
     except Exception as e:
         return _err(str(e), "请确认路径在工作目录内，且为目录。")
 
 
-def _is_shell_command_safe(command: str) -> tuple[bool, str]:
+def _check_shell_command(command: str) -> tuple[bool, str, bool]:
+    """检查 shell 命令
+
+    Returns:
+        (是否安全, 提示信息, 是否在白名单)
+    """
     blocked_tokens = ["|", "&&", "||", ";", ">", "<", "$(", "`"]
     if any(token in command for token in blocked_tokens):
-        return False, "命令包含被禁止的 shell 语法（管道、重定向、命令拼接等）。"
+        return False, "命令包含被禁止的 shell 语法（管道、重定向、命令拼接等）。", False
 
     try:
         parts = shlex.split(command)
     except ValueError as e:
-        return False, f"命令解析失败: {e}"
+        return False, f"命令解析失败: {e}", False
 
     if not parts:
-        return False, "命令为空。"
+        return False, "命令为空。", False
 
     head = parts[0]
-    if head not in ALLOWED_SHELL_COMMANDS:
-        return False, f"命令不在白名单中: {head}"
+    in_whitelist = head in ALLOWED_SHELL_COMMANDS
 
     if head == "git" and (len(parts) < 2 or parts[1] != "status"):
-        return False, "当前仅允许 `git status`。"
+        return False, "当前仅允许 `git status`。", False
 
-    return True, ""
+    if not in_whitelist:
+        return True, f"命令不在白名单中: {head}", False
+
+    return True, "", True
 
 
 @tool
@@ -209,21 +220,59 @@ def run_shell(
     command: str,
     timeout_sec: int = SHELL_TIMEOUT_SEC,
     max_output_chars: int = MAX_SHELL_OUTPUT_CHARS,
+    auto_approve: bool = False,
 ):
-    """执行白名单 shell 命令（工作目录内）"""
+    """执行白名单 shell 命令（工作目录内）
+
+    Args:
+        command: 要执行的 shell 命令
+        timeout_sec: 超时时间（秒）
+        max_output_chars: 最大输出字符数
+        auto_approve: 是否自动批准执行（默认需要用户确认）
+    """
     print(f"  🖥️ [Shell] command={command}")
-    ok, reason = _is_shell_command_safe(command)
-    if not ok:
-        return _err(reason, "请改用白名单命令，例如 ls、cat、rg、git status。")
+    safe, reason, in_whitelist = _check_shell_command(command)
+
+    if not safe:
+        return _err(reason, "命令包含不安全的语法，无法执行。")
 
     try:
-        approval = input(f"确认执行 shell 命令 `{command}` ? 输入 yes/no: ").strip().lower()
-        if approval != "yes":
+        approved = auto_approve
+
+        if not approved:
+            import sys
+
+            if in_whitelist:
+                print(f"\n⚠️  确认执行白名单命令: `{command}`")
+            else:
+                print(f"\n⚠️  ⚠️  命令不在白名单中: `{command}`")
+                print(f"⚠️  提示: {reason}")
+
+            print("请在下方输入 yes 来批准执行，或输入其他内容拒绝:")
+
+            try:
+                if sys.stdin.isatty():
+                    approval = input("> ").strip().lower()
+                    approved = approval == "yes"
+                else:
+                    print("⚠️  非交互式终端，无法获取用户输入，自动拒绝执行")
+                    approved = False
+            except EOFError:
+                print("⚠️  检测到 EOF，自动拒绝执行")
+                approved = False
+
+        if not approved:
             return _err(
                 "用户拒绝执行 shell 命令",
                 "用户输入 yes 后才会执行。你可以调整命令并再次请求确认。",
-                extra={"requires_approval": True, "command": command},
+                extra={
+                    "requires_approval": True,
+                    "command": command,
+                    "in_whitelist": in_whitelist,
+                },
             )
+
+        print(f"  ✅ 批准执行: {command}")
 
         proc = subprocess.run(
             shlex.split(command),
