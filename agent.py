@@ -28,7 +28,7 @@ from langchain_core.messages import (
 )
 from langchain_core.tools import tool
 from langchain_core.runnables import RunnableConfig
-from langchain_openai import ChatOpenAI
+from langchain_openai import AzureChatOpenAI
 from langgraph.graph import StateGraph, START, END
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
@@ -331,11 +331,12 @@ class ReActAgentState(TypedDict):
 
 
 # ── LLM ───────────────────────────────────────────────────────────────
-llm = ChatOpenAI(
-    model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
-    temperature=0,
-    api_key=SecretStr(os.getenv("OPENAI_API_KEY", "")),
-    base_url=os.getenv("OPENAI_BASE_URL"),
+llm = AzureChatOpenAI(
+    openai_api_type="azure",
+    openai_api_version="2024-03-01-preview",
+    deployment_name=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+    openai_api_key=SecretStr(os.getenv("OPENAI_API_KEY", "")),
+    azure_endpoint=os.getenv("OPENAI_BASE_URL"),
 )
 
 llm_with_tools = llm.bind_tools(tools)
