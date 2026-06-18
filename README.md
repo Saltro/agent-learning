@@ -1,106 +1,140 @@
-# ReAct 架构实现
+# 云端沙箱 ReAct Agent
 
-这个项目实现了 **ReAct (Reasoning + Acting)** 架构 - 一种让大语言模型在推理和行动之间交替进行的智能 Agent 模式。
+基于 **OpenSandbox + LangGraph** 的 ReAct Agent，所有工具操作（文件读写、Shell 执行）均在 Kubernetes 沙箱中运行，不影响本地文件系统。
 
-## 什么是 ReAct？
-
-ReAct 是 Google 在 2022 年提出的一种 LLM Agent 架构，核心思想是让模型：
-
-1. **Thought (思考)**: 分析问题，制定计划
-2. **Action (行动)**: 调用工具执行操作
-3. **Observation (观察)**: 查看工具返回结果
-4. **Repeat (重复)**: 循环直到得出答案
-
-这种方式显著提升了模型的可解释性和准确性。
-
-## 项目结构
+## 架构
 
 ```
-├── demo.py              # 原始 LangGraph 示例
-├── react_agent.py       # 基于 LangGraph 的 ReAct 实现
-├── react_classic.py     # 经典 ReAct 架构实现 (推荐)
-└── test_react.py        # ReAct 测试脚本
+用户输入 → 本地 Agent (LangGraph + LLM) → OpenSandbox SDK → k3d/K8s 沙箱
+                                                              ↓
+                                                        远程沙箱执行
+                                                              ↓
+                                                        返回结果给 Agent
 ```
 
-## 功能特性
+- **Agent 主体**：本地运行，负责 LLM 推理和 LangGraph 状态管理
+- **工具执行**：全部在 OpenSandbox 沙箱中进行，通过 SDK 远程调用
+- **会话历史**：对话消息持久化到本地 JSON，可列出历史会话并继续对话
+- **沙箱隔离**：每次进入会话创建独立沙箱，退出时自动销毁
 
-- 🧠 清晰的 Reasoning-Action-Observation 循环
-- 🔍 网络搜索工具
-- 🔢 数学计算工具
-- 📊 完整的思考轨迹记录
-- 🎯 可解释的决策过程
+## 工具列表
+
+| 工具 | 说明 | 沙箱 API |
+|------|------|---------|
+| Search | 搜索网络获取最新信息 | Tavily（本地调用） |
+| ReadFile | 读取沙箱内文本文件 | `sandbox.files.read_file()` |
+| WriteFile | 写入沙箱内文本文件 | `sandbox.files.write_files()` |
+| RunShell | 在沙箱中执行 Shell 命令 | `sandbox.commands.run()` |
 
 ## 快速开始
 
-### 使用 uv (推荐)
+### 1. 前置条件
 
-1. 安装依赖
+- Docker Desktop（运行中）
+- k3d、kubectl、helm
+- Python 3.10+、uv
+
+### 2. 创建 k3d 集群并部署 OpenSandbox
+
 ```bash
+# 创建 k3d 集群
+k3d cluster create sandbox --agents 1
+
+# 克隆 OpenSandbox 并部署
+git clone --depth 1 https://github.com/alibaba/OpenSandbox.git /tmp/OpenSandbox
+cd /tmp/OpenSandbox/kubernetes/charts
+helm dependency build opensandbox
+helm install opensandbox ./opensandbox \
+  --namespace opensandbox-system \
+  --create-namespace \
+  --set opensandbox-server.server.env[0].name=OPENSANDBOX_INSECURE_SERVER \
+  --set opensandbox-server.server.env[0].value=YES \
+  --set opensandbox-server.configToml="[server]\nhost = \"0.0.0.0\"\nport = 80\napi_key = \"sandbox-dev-api-key\"\n\n[log]\nlevel = \"INFO\"\n\n[runtime]\ntype = \"kubernetes\"\nexecd_image = \"sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/execd:v1.0.19\"\n\n[kubernetes]\nkubeconfig_path = \"\"\nnamespace = \"opensandbox\"\ninformer_enabled = true\nworkload_provider = \"batchsandbox\"\nbatchsandbox_template_file = \"/etc/opensandbox/example.batchsandbox-template.yaml\"\n\n[egress]\nimage = \"sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/egress:v1.1.1\"\nmode = \"dns+nft\"" \
+  --set opensandbox-server.server.replicaCount=1
+
+# 修复 controller（移除不兼容参数）
+kubectl patch deploy -n opensandbox-system opensandbox-controller-manager --type=json \
+  -p='[{"op":"replace","path":"/spec/template/spec/containers/0/args","value":["--leader-elect","--health-probe-bind-address=:8081","--zap-log-level=info","--kube-client-qps=100","--kube-client-burst=200","--image-committer-image=sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/image-committer:v0.1.0","--commit-job-timeout=10m"]}]'
+
+# 创建工作命名空间
+kubectl create namespace opensandbox
+
+# 端口转发
+kubectl port-forward -n opensandbox-system svc/opensandbox-server 38080:80 &
+```
+
+### 3. 安装依赖并配置
+
+```bash
+# 安装依赖
 uv sync
-```
 
-2. 配置 API Key
-```bash
+# 配置环境变量
 cp .env.example .env
 # 编辑 .env 填入你的 API Key
 ```
 
-3. 运行经典 ReAct 实现
+### 4. 运行
+
 ```bash
-uv run python react_classic.py
+uv run python agent.py
 ```
 
-4. 运行测试
+默认会新建一个会话。进入交互后可以连续提问，使用 `/exit` 或 `/quit` 保存并退出。
+
+### 5. 会话管理
+
 ```bash
-uv run python test_react.py
+# 新建会话（默认行为）
+uv run python agent.py new
+
+# 列出历史会话
+uv run python agent.py list
+
+# 继续历史会话
+uv run python agent.py resume <conversation_id>
+
+# 查看历史会话内容
+uv run python agent.py show <conversation_id>
 ```
 
-### 使用 pip
+交互内置命令：
 
-1. 安装依赖
+| 命令 | 说明 |
+|------|------|
+| `/history` | 显示当前会话最近消息 |
+| `/sessions` | 列出历史会话 |
+| `/help` | 显示交互命令 |
+| `/exit` / `/quit` | 保存并退出 |
+
+会话历史保存在 `.agent_conversations/`。继续旧会话会恢复对话消息历史。沙箱按需创建：只有调用 `ReadFile`、`WriteFile`、`RunShell` 这些沙箱工具时才会连接 OpenSandbox；如果一轮对话不需要工具，就不会创建沙箱。沙箱文件系统是新建的，不会自动恢复上次沙箱里的文件。
+
+## 环境变量
+
+| 变量 | 说明 | 默认值 |
+|------|------|--------|
+| `OPENAI_API_KEY` | LLM API Key | - |
+| `OPENAI_BASE_URL` | LLM API 地址 | - |
+| `OPENAI_MODEL` | 模型名称 | gpt-4o-mini |
+| `TAVILY_API_KEY` | 搜索 API Key | - |
+| `OPENSANDBOX_API_URL` | OpenSandbox 服务地址 | http://127.0.0.1:38080 |
+| `OPENSANDBOX_API_KEY` | OpenSandbox API Key | sandbox-dev-api-key |
+| `OPENSANDBOX_IMAGE` | 沙箱镜像 | opensandbox/code-interpreter:v1.1.0 |
+| `OPENSANDBOX_TIMEOUT_MIN` | 沙箱超时（分钟） | 10 |
+| `AGENT_CONVERSATION_DIR` | 会话历史目录 | .agent_conversations |
+
+## 清理
+
 ```bash
-pip install -r requirements.txt
+# 停止端口转发
+kill %1
+
+# 删除 k3d 集群
+k3d cluster delete sandbox
 ```
-
-2. 配置 API Key
-```bash
-cp .env.example .env
-# 编辑 .env 填入你的 API Key
-```
-
-3. 运行
-```bash
-python react_classic.py
-```
-
-## 使用示例
-
-### 经典 ReAct 流程
-
-```
-问题: 25 * 4 + 10 等于多少？
-
-步骤 1:
-💭 思考: 我需要计算这个表达式。先乘后加。
-⚡ Action: Calculate[25 * 4]
-👁️ 观察: 100
-
-步骤 2:
-💭 思考: 现在加上 10
-⚡ Action: Calculate[100 + 10]
-👁️ 观察: 110
-
-步骤 3:
-💭 思考: 得到最终答案
-✅ 最终答案: 110
-```
-
-## 获取 API Key
-
-- OpenAI: https://platform.openai.com
-- Tavily: https://tavily.com (免费)
 
 ## 参考文献
 
 - [ReAct 论文](https://arxiv.org/abs/2210.03629)
-- [ReAct 官方网站](https://react-lm.github.io/)
+- [OpenSandbox](https://github.com/alibaba/OpenSandbox) — 阿里云开源 AI 沙箱平台
+- [LangGraph](https://github.com/langchain-ai/langgraph) — LLM 状态图框架
