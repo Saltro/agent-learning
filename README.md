@@ -1,30 +1,54 @@
-# 云端沙箱 ReAct Agent
+# 云端沙箱 Agent
 
-基于 **OpenSandbox + LangGraph** 的 ReAct Agent，所有工具操作（文件读写、Shell 执行）均在 Kubernetes 沙箱中运行，不影响本地文件系统。
+基于 **OpenSandbox + LangGraph** 的工具调用 Agent。文件读写和 Shell 执行均在 Kubernetes 沙箱中运行，不影响本地文件系统；联网搜索通过 Tavily 在本地调用。
 
 ## 架构
 
 ```
-用户输入 → 本地 Agent (LangGraph + LLM) → OpenSandbox SDK → k3d/K8s 沙箱
-                                                              ↓
-                                                        远程沙箱执行
-                                                              ↓
-                                                        返回结果给 Agent
+用户输入 → TUI(prompt-toolkit) → 本地 Agent(LangGraph + LLM)
+                                      ↓
+                         ┌────────────┴────────────┐
+                         ↓                         ↓
+                Tavily 搜索/页面抽取        OpenSandbox SDK
+                                                   ↓
+                                             k3d/K8s 沙箱执行
 ```
 
 - **Agent 主体**：本地运行，负责 LLM 推理和 LangGraph 状态管理
-- **工具执行**：全部在 OpenSandbox 沙箱中进行，通过 SDK 远程调用
+- **Web 工具**：`search_web` 用来发现候选 URL，`fetch_web` 用来按需抽取页面正文
+- **沙箱工具**：文件读写和 Shell 执行通过 OpenSandbox SDK 远程调用
 - **会话历史**：对话消息持久化到本地 JSON，可列出历史会话并继续对话
 - **沙箱隔离**：每次进入会话创建独立沙箱，退出时自动销毁
+- **终端交互**：使用 `prompt-toolkit` 支持中文输入、方向键编辑、输入历史和命令补全
+
+## 模块结构
+
+| 路径 | 说明 |
+|------|------|
+| `agent.py` | 入口脚本，只负责启动异步 main |
+| `agent_demo/config.py` | 环境变量和默认参数 |
+| `agent_demo/tools.py` | LangChain tools，包括 web、文件和 Shell 工具 |
+| `agent_demo/graph.py` | LangGraph 节点和边 |
+| `agent_demo/runner.py` | CLI 参数、会话循环和流式输出 |
+| `agent_demo/ui.py` | 终端输入、命令帮助、工具调用展示 |
+| `agent_demo/conversations.py` | 会话 JSON 持久化 |
+| `agent_demo/sandbox.py` | OpenSandbox 懒初始化和清理 |
 
 ## 工具列表
 
-| 工具 | 说明 | 沙箱 API |
+| 工具 | 说明 | 后端 |
 |------|------|---------|
-| Search | 搜索网络获取最新信息 | Tavily（本地调用） |
-| ReadFile | 读取沙箱内文本文件 | `sandbox.files.read_file()` |
-| WriteFile | 写入沙箱内文本文件 | `sandbox.files.write_files()` |
-| RunShell | 在沙箱中执行 Shell 命令 | `sandbox.commands.run()` |
+| `search_web` | 搜索网络，返回较多候选结果；每条结果单独截断摘要 | Tavily Search |
+| `fetch_web` | 按 URL 抽取完整页面正文，适合在搜索后精读 | Tavily Extract |
+| `read_file` | 读取沙箱内文本文件 | `sandbox.files.read_file()` |
+| `write_file` | 写入沙箱内文本文件 | `sandbox.files.write_files()` |
+| `run_shell` | 在沙箱中执行 Shell 命令 | `sandbox.commands.run()` |
+
+### Web 搜索流程
+
+`search_web` 不再把整体结果粗暴截断，而是默认取更多候选结果，并对每条结果的 `content` 单独截断。这样模型能看到更多 URL 和摘要。
+
+当模型需要完整页面内容时，会继续调用 `fetch_web(url)`。`fetch_web` 使用 Tavily Extract API 以 Markdown 形式抽取正文，并通过 `max_chars` 控制上下文大小。这个设计比默认在搜索里带上全部 raw content 更适合 demo：搜索负责发现，fetch 负责精读。
 
 ## 快速开始
 
@@ -80,6 +104,15 @@ uv run python agent.py
 
 默认会新建一个会话。进入交互后可以连续提问，使用 `/exit` 或 `/quit` 保存并退出。
 
+回答会以流式方式输出；工具调用统一显示为：
+
+```text
+Tool - search_web - {"query": "..."}
+Tool - search_web - result: ok=True, result_count=8
+```
+
+这里不再打印 ReAct 的 Thought/Action/Observation 阶段。工具结果仍会进入 LangGraph 消息历史，模型可以继续基于结果推理；删掉的只是额外的观察阶段日志。
+
 ### 5. 会话管理
 
 ```bash
@@ -102,10 +135,12 @@ uv run python agent.py show <conversation_id>
 |------|------|
 | `/history` | 显示当前会话最近消息 |
 | `/sessions` | 列出历史会话 |
+| `/resume <conversation_id>` | 切换到指定历史会话 |
+| `/new` | 开始一个新会话 |
 | `/help` | 显示交互命令 |
 | `/exit` / `/quit` | 保存并退出 |
 
-会话历史保存在 `.agent_conversations/`。继续旧会话会恢复对话消息历史。沙箱按需创建：只有调用 `ReadFile`、`WriteFile`、`RunShell` 这些沙箱工具时才会连接 OpenSandbox；如果一轮对话不需要工具，就不会创建沙箱。沙箱文件系统是新建的，不会自动恢复上次沙箱里的文件。
+会话历史保存在 `.agent_conversations/`。继续旧会话会恢复对话消息历史。沙箱按需创建：只有调用 `read_file`、`write_file`、`run_shell` 这些沙箱工具时才会连接 OpenSandbox；如果一轮对话只搜索网页或直接回答，就不会创建沙箱。沙箱文件系统是新建的，不会自动恢复上次沙箱里的文件。
 
 ## 环境变量
 
@@ -120,6 +155,7 @@ uv run python agent.py show <conversation_id>
 | `OPENSANDBOX_IMAGE` | 沙箱镜像 | opensandbox/code-interpreter:v1.1.0 |
 | `OPENSANDBOX_TIMEOUT_MIN` | 沙箱超时（分钟） | 10 |
 | `AGENT_CONVERSATION_DIR` | 会话历史目录 | .agent_conversations |
+| `AGENT_INPUT_HISTORY` | 终端输入历史文件 | .agent_input_history |
 
 ## 清理
 
@@ -133,3 +169,4 @@ k3d cluster delete sandbox
 - [ReAct 论文](https://arxiv.org/abs/2210.03629)
 - [OpenSandbox](https://github.com/alibaba/OpenSandbox) — 阿里云开源 AI 沙箱平台
 - [LangGraph](https://github.com/langchain-ai/langgraph) — LLM 状态图框架
+- [Tavily Python SDK](https://docs.tavily.com/sdk/python/reference) — Search / Extract API

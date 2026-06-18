@@ -1,0 +1,235 @@
+"""CLI runner and streaming loop."""
+
+import argparse
+from typing import Any
+
+from langchain_core.messages import BaseMessage, HumanMessage, ToolMessage
+from langchain_core.runnables import RunnableConfig
+from langfuse.langchain import CallbackHandler
+
+from .conversations import (
+    conversation_messages,
+    conversation_path,
+    load_conversation,
+    new_conversation,
+    safe_title,
+    save_conversation,
+)
+from .graph import APP, AgentState
+from .sandbox import cleanup_sandbox
+from .tools import reset_read_paths
+from .ui import (
+    ChatInput,
+    print_conversation_history,
+    print_conversations,
+    print_full_conversation,
+    print_help,
+    print_tool_call,
+    print_tool_result,
+)
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="OpenSandbox + LangGraph Agent")
+    subparsers = parser.add_subparsers(dest="command")
+
+    subparsers.add_parser("new", help="新建会话")
+    subparsers.add_parser("list", help="列出历史会话")
+
+    resume_parser = subparsers.add_parser("resume", help="继续历史会话")
+    resume_parser.add_argument("conversation_id", help="会话 ID")
+
+    show_parser = subparsers.add_parser("show", help="查看历史会话消息")
+    show_parser.add_argument("conversation_id", help="会话 ID")
+
+    parser.set_defaults(command="new")
+    return parser.parse_args()
+
+
+def build_langfuse_handler() -> CallbackHandler | None:
+    import os
+
+    handler = (
+        CallbackHandler()
+        if os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY")
+        else None
+    )
+    if handler:
+        print("Langfuse - Enabled")
+    else:
+        print("Langfuse - Disabled")
+    return handler
+
+
+def append_user_message(conversation: dict[str, Any], user_input: str) -> None:
+    messages = conversation_messages(conversation)
+    messages.append(HumanMessage(content=user_input))
+    save_conversation(conversation, messages)
+
+
+def announce(conversation: dict[str, Any]) -> None:
+    print("\n开始执行\n")
+    print(f"当前会话: {conversation['id']} | {conversation.get('title', '')}")
+    if conversation.get("messages"):
+        print("已恢复对话历史；沙箱按需新建，旧文件系统不会自动恢复。")
+    print_help()
+
+
+def _tool_name_by_id(tool_calls: dict[str, str], tool_message: ToolMessage) -> str:
+    return tool_calls.get(getattr(tool_message, "tool_call_id", ""), "unknown")
+
+
+async def run_turn(
+    conversation: dict[str, Any],
+    user_input: str,
+    config: RunnableConfig,
+) -> list[BaseMessage]:
+    history = conversation_messages(conversation)
+    initial_state: AgentState = {"messages": history + [HumanMessage(content=user_input)]}
+
+    final_state: AgentState | None = None
+    seen_tool_call_ids: set[str] = set()
+    tool_names: dict[str, str] = {}
+    answer_started = False
+
+    async for stream_mode, payload in APP.astream(
+        initial_state,
+        config=config,
+        stream_mode=["messages", "values"],
+    ):
+        if stream_mode == "messages":
+            chunk, _metadata = payload
+            content = getattr(chunk, "content", "")
+            if not isinstance(content, str) or not content:
+                continue
+            if not answer_started:
+                print("\n助手: ", end="", flush=True)
+                answer_started = True
+            print(content, end="", flush=True)
+            continue
+
+        state = payload
+        final_state = state
+        messages = state["messages"]
+        last_message = messages[-1]
+
+        if getattr(last_message, "tool_calls", None):
+            if answer_started:
+                print()
+            for call in last_message.tool_calls:
+                call_id = call.get("id", "")
+                if call_id in seen_tool_call_ids:
+                    continue
+                seen_tool_call_ids.add(call_id)
+                tool_names[call_id] = call.get("name", "unknown")
+                print_tool_call(call.get("name", "unknown"), call.get("args", {}))
+            answer_started = False
+            continue
+
+        if isinstance(last_message, ToolMessage):
+            name = _tool_name_by_id(tool_names, last_message)
+            print_tool_result(name, last_message.content)
+            answer_started = False
+            continue
+
+    if final_state is None:
+        raise RuntimeError("Graph 未返回最终状态")
+
+    if answer_started:
+        print()
+
+    return final_state["messages"]
+
+
+async def chat_loop(conversation: dict[str, Any]) -> None:
+    langfuse_handler = build_langfuse_handler()
+    config = RunnableConfig(
+        {"callbacks": [langfuse_handler]} if langfuse_handler else {}
+    )
+    chat_input = ChatInput()
+    reset_read_paths()
+    announce(conversation)
+
+    try:
+        while True:
+            try:
+                user_input = await chat_input.prompt()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                break
+
+            if not user_input:
+                continue
+            if user_input in {"/exit", "/quit"}:
+                break
+            if user_input == "/help":
+                print_help()
+                continue
+            if user_input == "/history":
+                print_conversation_history(conversation)
+                continue
+            if user_input == "/sessions":
+                print_conversations()
+                continue
+            if user_input == "/new":
+                conversation = new_conversation()
+                reset_read_paths()
+                announce(conversation)
+                continue
+            if user_input.startswith("/resume"):
+                parts = user_input.split(maxsplit=1)
+                if len(parts) != 2 or not parts[1].strip():
+                    print("用法: /resume <conversation_id>")
+                    continue
+                target_id = parts[1].strip()
+                try:
+                    conversation = load_conversation(target_id)
+                except FileNotFoundError as exc:
+                    print(f"Error - {exc}")
+                    continue
+                reset_read_paths()
+                announce(conversation)
+                continue
+
+            if (
+                not conversation.get("messages")
+                and conversation.get("title") == "Untitled conversation"
+            ):
+                conversation["title"] = safe_title(user_input)
+
+            try:
+                messages = await run_turn(conversation, user_input, config)
+                save_conversation(conversation, messages)
+                print(f"Session - Saved - {conversation_path(conversation['id'])}")
+            except Exception as exc:
+                append_user_message(conversation, user_input)
+                print(f"Error - 本轮执行失败: {exc}")
+                print("Session - Saved user input for later debugging")
+    finally:
+        await cleanup_sandbox()
+
+
+async def main() -> None:
+    args = parse_args()
+
+    if args.command == "list":
+        print_conversations()
+        return
+
+    if args.command == "show":
+        try:
+            print_full_conversation(load_conversation(args.conversation_id))
+        except FileNotFoundError as exc:
+            print(f"Error - {exc}")
+        return
+
+    if args.command == "resume":
+        try:
+            conversation = load_conversation(args.conversation_id)
+        except FileNotFoundError as exc:
+            print(f"Error - {exc}")
+            return
+    else:
+        conversation = new_conversation()
+
+    await chat_loop(conversation)

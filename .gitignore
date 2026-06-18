@@ -2,3 +2,4 @@
 log
 __pycache__
 .agent_conversations/
+.agent_input_history
