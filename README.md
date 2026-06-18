@@ -37,8 +37,9 @@
 ### 2. 创建 k3d 集群并部署 OpenSandbox
 
 ```bash
-# 创建 k3d 集群
-k3d cluster create sandbox --agents 1
+# 创建 k3d 集群（把 NodePort 30080 直接映射到宿主机 38080）
+k3d cluster create sandbox --agents 1 -p '38080:30080@server:0'
+# 已有集群追加映射：k3d cluster edit sandbox --port-add 38080:30080@server:0
 
 # 克隆 OpenSandbox 并部署
 git clone --depth 1 https://github.com/alibaba/OpenSandbox.git /tmp/OpenSandbox
@@ -58,9 +59,6 @@ kubectl patch deploy -n opensandbox-system opensandbox-controller-manager --type
 
 # 创建工作命名空间
 kubectl create namespace opensandbox
-
-# 端口转发
-kubectl port-forward -n opensandbox-system svc/opensandbox-server 38080:80 &
 ```
 
 ### 3. 安装依赖并配置
@@ -126,9 +124,6 @@ uv run python agent.py show <conversation_id>
 ## 清理
 
 ```bash
-# 停止端口转发
-kill %1
-
 # 删除 k3d 集群
 k3d cluster delete sandbox
 ```
