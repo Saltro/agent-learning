@@ -14,3 +14,8 @@ dependencies = [
     "opensandbox-code-interpreter>=0.1.2",
     "prompt-toolkit>=3.0.0",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+]

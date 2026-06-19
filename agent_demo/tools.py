@@ -39,9 +39,24 @@ def resolve_workspace_path(path: str) -> str:
     else:
         abs_path = f"{WORKSPACE_ROOT}/{path}"
     abs_path = os.path.normpath(abs_path)
-    if not abs_path.startswith(WORKSPACE_ROOT) and not abs_path.startswith("/tmp"):
+
+    allowed_roots = (WORKSPACE_ROOT, "/tmp")
+    if not any(os.path.commonpath([root, abs_path]) == root for root in allowed_roots):
         raise ValueError(f"路径越界: {path}（仅允许 {WORKSPACE_ROOT} 和 /tmp 下）")
     return abs_path
+
+
+def should_write_without_read(
+    abs_path: str,
+    read_paths: set[str],
+    known_missing_paths: set[str],
+) -> tuple[bool, bool]:
+    """Return whether the file can be written, and the effective overwrite flag."""
+    if abs_path in read_paths:
+        return True, False
+    if abs_path in known_missing_paths:
+        return True, True
+    return False, False
 
 
 def _trim_result(result: dict, max_chars: int) -> dict:
@@ -185,7 +200,15 @@ async def write_file(path: str, content: str, overwrite: bool = False) -> str:
         if abs_path in _known_missing_paths and not overwrite:
             overwrite = True
 
-        if abs_path not in _read_paths and abs_path not in _known_missing_paths:
+        can_write, implied_overwrite = should_write_without_read(
+            abs_path,
+            _read_paths,
+            _known_missing_paths,
+        )
+        if implied_overwrite and not overwrite:
+            overwrite = True
+
+        if not can_write:
             return err(
                 f"写入前无法确认文件状态: {path}",
                 "请先调用 read_file(path)，或确认目标路径是新文件。",
