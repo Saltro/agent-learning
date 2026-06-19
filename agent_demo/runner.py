@@ -1,6 +1,7 @@
 """CLI runner and streaming loop."""
 
 import argparse
+import os
 from typing import Any
 
 from langchain_core.messages import BaseMessage, HumanMessage, ToolMessage
@@ -17,6 +18,7 @@ from .conversations import (
 )
 from .graph import APP, AgentState
 from .sandbox import cleanup_sandbox
+from .tracing import TraceRecorder, parse_tool_payload
 from .tools import reset_read_paths
 from .ui import (
     ChatInput,
@@ -83,9 +85,16 @@ async def run_turn(
     conversation: dict[str, Any],
     user_input: str,
     config: RunnableConfig,
+    trace: TraceRecorder | None = None,
 ) -> list[BaseMessage]:
     history = conversation_messages(conversation)
     initial_state: AgentState = {"messages": history + [HumanMessage(content=user_input)]}
+    if trace:
+        trace.record(
+            "user",
+            conversation_id=conversation["id"],
+            content=user_input,
+        )
 
     final_state: AgentState | None = None
     seen_tool_call_ids: set[str] = set()
@@ -128,12 +137,30 @@ async def run_turn(
                 seen_tool_call_ids.add(call_id)
                 tool_names[call_id] = call.get("name", "unknown")
                 print_tool_call(call.get("name", "unknown"), call.get("args", {}))
+                if trace:
+                    trace.record(
+                        "tool_call",
+                        conversation_id=conversation["id"],
+                        call_id=call_id,
+                        name=call.get("name", "unknown"),
+                        args=call.get("args", {}),
+                    )
             answer_started = False
             continue
 
         if isinstance(last_message, ToolMessage):
             name = _tool_name_by_id(tool_names, last_message)
             print_tool_result(name, last_message.content)
+            if trace:
+                payload = parse_tool_payload(last_message.content)
+                trace.record(
+                    "tool_result",
+                    conversation_id=conversation["id"],
+                    call_id=getattr(last_message, "tool_call_id", ""),
+                    name=name,
+                    ok=payload.get("ok"),
+                    payload=payload,
+                )
             answer_started = False
             continue
 
@@ -142,6 +169,15 @@ async def run_turn(
 
     if answer_started:
         print()
+
+    last_message = final_state["messages"][-1]
+    final_content = getattr(last_message, "content", "")
+    if trace and isinstance(final_content, str):
+        trace.record(
+            "assistant_final",
+            conversation_id=conversation["id"],
+            content=final_content,
+        )
 
     return final_state["messages"]
 
@@ -203,7 +239,9 @@ async def chat_loop(conversation: dict[str, Any]) -> None:
                 conversation["title"] = safe_title(user_input)
 
             try:
-                messages = await run_turn(conversation, user_input, config)
+                trace_path = os.getenv("AGENT_TRACE_PATH")
+                trace = TraceRecorder(trace_path) if trace_path else None
+                messages = await run_turn(conversation, user_input, config, trace=trace)
                 save_conversation(conversation, messages)
                 print(f"Session - Saved - {conversation_path(conversation['id'])}")
             except Exception as exc:
