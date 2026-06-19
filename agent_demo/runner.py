@@ -99,6 +99,11 @@ async def run_turn(
     ):
         if stream_mode == "messages":
             chunk, _metadata = payload
+            # `messages` stream includes ToolMessage payloads as well as model
+            # chunks. ToolMessage content is JSON meant for the model, not text
+            # meant for the user, so the UI summarizes it in the `values` path.
+            if isinstance(chunk, ToolMessage) or getattr(chunk, "type", None) == "tool":
+                continue
             content = getattr(chunk, "content", "")
             if not isinstance(content, str) or not content:
                 continue

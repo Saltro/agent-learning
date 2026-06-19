@@ -8,6 +8,10 @@ def ok(data: dict[str, Any]) -> str:
     return json.dumps({"ok": True, **data}, ensure_ascii=False)
 
 
+def result(success: bool, data: dict[str, Any]) -> str:
+    return json.dumps({"ok": success, **data}, ensure_ascii=False)
+
+
 def err(error: str, hint: str = "", extra: dict[str, Any] | None = None) -> str:
     payload: dict[str, Any] = {"ok": False, "error": error}
     if hint:

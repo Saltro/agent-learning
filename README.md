@@ -41,8 +41,8 @@
 | `search_web` | 搜索网络，返回较多候选结果；每条结果单独截断摘要 | Tavily Search |
 | `fetch_web` | 按 URL 抽取完整页面正文，适合在搜索后精读 | Tavily Extract |
 | `read_file` | 读取沙箱内文本文件 | `sandbox.files.read_file()` |
-| `write_file` | 写入沙箱内文本文件 | `sandbox.files.write_files()` |
-| `run_shell` | 在沙箱中执行 Shell 命令 | `sandbox.commands.run()` |
+| `write_file` | 写入沙箱内文本文件；新文件可直接创建，覆盖已有文件前必须先读 | `sandbox.files.write_files()` |
+| `run_shell` | 在沙箱工作目录执行 Shell 命令 | `sandbox.commands.run()` |
 
 ### Web 搜索流程
 
@@ -108,7 +108,7 @@ uv run python agent.py
 
 ```text
 Tool - search_web - {"query": "..."}
-Tool - search_web - result: ok=True, result_count=8
+Tool result - search_web - Success - Output tokens 420 - Output Prefix results=8; first=...
 ```
 
 这里不再打印 ReAct 的 Thought/Action/Observation 阶段。工具结果仍会进入 LangGraph 消息历史，模型可以继续基于结果推理；删掉的只是额外的观察阶段日志。

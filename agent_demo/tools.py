@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import shlex
 from datetime import timedelta
 from typing import Literal
 
@@ -19,15 +20,17 @@ from .config import (
     WEB_SEARCH_RESULTS,
     WORKSPACE_ROOT,
 )
-from .json_utils import err, ok, truncate_text
+from .json_utils import err, ok, result, truncate_text
 from .sandbox import get_sandbox
 
 tavily = TavilyClient(api_key=os.getenv("TAVILY_API_KEY"))
 _read_paths: set[str] = set()
+_known_missing_paths: set[str] = set()
 
 
 def reset_read_paths() -> None:
     _read_paths.clear()
+    _known_missing_paths.clear()
 
 
 def resolve_workspace_path(path: str) -> str:
@@ -135,9 +138,22 @@ async def read_file(path: str, max_chars: int = MAX_FILE_CHARS) -> str:
     try:
         abs_path = resolve_workspace_path(path)
         sandbox = await get_sandbox()
+
+        # 先用 shell 做轻量存在性检查，避免 OpenSandbox files API 在 404 时
+        # 直接向终端打印底层 traceback，影响 demo 的交互体验。
+        check = await sandbox.commands.run(f"test -f {shlex.quote(abs_path)}")
+        if getattr(check, "exit_code", 1) != 0:
+            _known_missing_paths.add(abs_path)
+            return err(
+                f"文件不存在: {path}",
+                "如果你要创建新文件，可以直接调用 write_file；已有文件覆盖前仍需要先 read_file。",
+                {"path": abs_path, "not_found": True},
+            )
+
         content = await sandbox.files.read_file(abs_path)
 
         _read_paths.add(abs_path)
+        _known_missing_paths.discard(abs_path)
         content, truncated = truncate_text(content, max_chars)
 
         return ok({"path": abs_path, "content": content, "truncated": truncated})
@@ -147,20 +163,39 @@ async def read_file(path: str, max_chars: int = MAX_FILE_CHARS) -> str:
 
 @tool
 async def write_file(path: str, content: str, overwrite: bool = False) -> str:
-    """写入沙箱工作目录内的文本文件，默认不覆盖已有文件；要求同路径先读后写。"""
+    """写入沙箱工作目录内的文本文件。
+
+    已存在文件必须先 read_file 再覆盖；不存在的新文件允许直接创建。
+    这保留了“覆盖前先看一眼”的安全边界，也不会卡住新建文件的常见任务。
+    """
     try:
         abs_path = resolve_workspace_path(path)
+        sandbox = await get_sandbox()
 
-        if abs_path not in _read_paths:
+        if abs_path not in _read_paths and abs_path not in _known_missing_paths:
+            check = await sandbox.commands.run(f"test -e {shlex.quote(abs_path)}")
+            if getattr(check, "exit_code", 1) == 0:
+                return err(
+                    f"覆盖已有文件前必须先读取同一路径: {path}",
+                    "请先调用 read_file(path) 查看现有内容，再调用 write_file(path, ...)。",
+                    {"path": abs_path, "exists": True},
+                )
+            _known_missing_paths.add(abs_path)
+
+        if abs_path in _known_missing_paths and not overwrite:
+            overwrite = True
+
+        if abs_path not in _read_paths and abs_path not in _known_missing_paths:
             return err(
-                f"写入前必须先读取同一路径: {path}",
-                "请先调用 read_file(path) 再调用 write_file(path, ...)。",
+                f"写入前无法确认文件状态: {path}",
+                "请先调用 read_file(path)，或确认目标路径是新文件。",
             )
 
-        sandbox = await get_sandbox()
         await sandbox.files.write_files(
             [WriteEntry(path=abs_path, data=content, mode=644)]
         )
+        _read_paths.add(abs_path)
+        _known_missing_paths.discard(abs_path)
 
         return ok({"path": abs_path, "bytes": len(content), "overwrite": overwrite})
     except Exception as exc:
@@ -173,11 +208,12 @@ async def run_shell(
     timeout_sec: int = SHELL_TIMEOUT_SEC,
     max_output_chars: int = MAX_SHELL_OUTPUT_CHARS,
 ) -> str:
-    """在沙箱中执行 shell 命令。"""
+    """在沙箱工作目录中执行 shell 命令。"""
     try:
         sandbox = await get_sandbox()
+        workspace_command = f"cd {shlex.quote(WORKSPACE_ROOT)} && {command}"
         execution = await sandbox.commands.run(
-            command,
+            workspace_command,
             opts=RunCommandOpts(timeout=timedelta(seconds=timeout_sec)),
         )
 
@@ -188,9 +224,11 @@ async def run_shell(
 
         output, truncated = truncate_text(full_output, max_output_chars)
 
-        return ok(
+        return result(
+            exit_code == 0,
             {
                 "command": command,
+                "workdir": WORKSPACE_ROOT,
                 "exit_code": exit_code,
                 "output": output,
                 "truncated": truncated,

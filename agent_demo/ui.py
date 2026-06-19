@@ -107,24 +107,51 @@ def print_tool_call(name: str, args: dict[str, Any]) -> None:
 
 def summarize_tool_result(content: Any) -> str:
     text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
+    output_tokens = max(1, len(text) // 4) if text else 0
     try:
         payload = json.loads(text)
     except Exception:
         compact = " ".join(text.split())
-        return compact[:300] + ("..." if len(compact) > 300 else "")
+        prefix = compact[:120] + ("..." if len(compact) > 120 else "")
+        return f"Unknown - Output tokens {output_tokens} - Output Prefix {prefix}"
 
-    parts = [f"ok={payload.get('ok')}"]
-    for key in ("result_count", "url", "path", "command", "exit_code", "truncated"):
-        if key in payload:
-            parts.append(f"{key}={payload[key]}")
-    if "content_chars" in payload:
-        parts.append(f"content_chars={payload['content_chars']}")
-    if "output" in payload:
-        parts.append(f"output_chars={len(payload.get('output') or '')}")
-    if "error" in payload:
-        parts.append(f"error={payload['error']}")
-    return ", ".join(parts)
+    success = bool(payload.get("ok"))
+    if success and "exit_code" in payload:
+        success = payload.get("exit_code") == 0
+    status = "Success" if success else "Failed"
+    prefix_source = ""
+
+    results = payload.get("results")
+    if isinstance(results, list) and results:
+        first = results[0] if isinstance(results[0], dict) else {}
+        title = first.get("title") or first.get("url") or "untitled"
+        prefix_source = f"results={len(results)}; first={title}"
+
+    if not prefix_source and payload.get("path"):
+        prefix_source = f"path={payload['path']}; bytes={payload.get('bytes', 'n/a')}"
+
+    if not prefix_source and payload.get("url"):
+        prefix_source = (
+            f"url={payload['url']}; content_chars={payload.get('content_chars', 'n/a')}"
+        )
+
+    if not prefix_source and payload.get("command"):
+        prefix_source = (
+            f"command={payload['command']}; exit_code={payload.get('exit_code', 'n/a')}"
+        )
+
+    for key in ("output", "content", "error", "hint"):
+        if prefix_source:
+            break
+        value = payload.get(key)
+        if isinstance(value, str) and value:
+            prefix_source = " ".join(value.split())
+    if not prefix_source:
+        keys = ", ".join(sorted(str(key) for key in payload.keys()))
+        prefix_source = f"keys={keys}"
+    prefix = prefix_source[:120] + ("..." if len(prefix_source) > 120 else "")
+    return f"{status} - Output tokens {output_tokens} - Output Prefix {prefix}"
 
 
 def print_tool_result(name: str, content: Any) -> None:
-    print(f"Tool - {name} - result: {summarize_tool_result(content)}")
+    print(f"Tool result - {name} - {summarize_tool_result(content)}")
