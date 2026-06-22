@@ -200,13 +200,12 @@ def print_summary(records: list[dict[str, Any]], jsonl_path: Path | None, md_pat
         print(f"Markdown: {md_path}")
 
 
-async def run_eval(args: argparse.Namespace) -> int:
-    cases = load_cases(args.cases)
+async def run_eval(args: argparse.Namespace, cases: list[dict[str, Any]]) -> int:
     if args.limit:
         cases = cases[: args.limit]
 
     if args.dry_run:
-        print(f"Loaded {len(cases)} eval cases from {args.cases}")
+        print(f"Loaded {len(cases)} eval cases")
         for case in cases:
             print(f"- {case['id']}")
         return 0
@@ -240,10 +239,10 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run lightweight agent eval cases")
     parser.add_argument(
         "cases",
-        nargs="?",
+        nargs="*",
         type=Path,
-        default=ROOT_DIR / "evals" / "cases.jsonl",
-        help="Path to JSONL eval cases",
+        default=None,
+        help="Path(s) to JSONL eval cases. Defaults to evals/cases.jsonl + evals/gaia_style_cases.jsonl",
     )
     parser.add_argument(
         "--output-dir",
@@ -265,8 +264,23 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def resolve_case_paths(args: argparse.Namespace) -> list[Path]:
+    if args.cases:
+        return args.cases
+    defaults = [
+        ROOT_DIR / "evals" / "cases.jsonl",
+        ROOT_DIR / "evals" / "gaia_style_cases.jsonl",
+    ]
+    return [p for p in defaults if p.exists()]
+
+
 def main() -> None:
-    raise SystemExit(asyncio.run(run_eval(parse_args())))
+    args = parse_args()
+    case_paths = resolve_case_paths(args)
+    all_cases: list[dict[str, Any]] = []
+    for path in case_paths:
+        all_cases.extend(load_cases(path))
+    raise SystemExit(asyncio.run(run_eval(args, all_cases)))
 
 
 if __name__ == "__main__":

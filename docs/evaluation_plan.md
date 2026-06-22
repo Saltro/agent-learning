@@ -1,6 +1,6 @@
 # Agent 评测建设方案
 
-这个项目是一个教学 demo，但已经具备真实 Agent 的几个关键行为：多轮对话、工具选择、网页搜索、页面抽取、沙箱文件写入和命令执行。评测也应该覆盖这几层，而不是只看最终回答是否“看起来不错”。
+这个项目是一个教学 demo，但已经具备真实 Agent 的几个关键行为：多轮对话、工具选择、网页搜索、页面抽取、沙箱文件写入和命令执行。评测也应该覆盖这几层，而不是只看最终回答是否”看起来不错”。
 
 ## 目标
 
@@ -9,6 +9,54 @@
 1. **能不能完成任务**：最终答案是否满足用户目标，沙箱里是否产生了正确文件或命令结果。
 2. **过程是否正确**：是否调用了合适工具，参数是否合理，有没有把搜索摘要当完整事实，有没有不必要地创建沙箱。
 3. **交互是否清爽**：是否泄漏工具 JSON、traceback、过长输出，中文输入和流式输出是否可用。
+
+## 评测集
+
+项目包含两个 JSONL 评测集：
+
+| 文件 | 用例数 | 说明 |
+|------|--------|------|
+| `evals/cases.jsonl` | 7 | 基础功能回归（smoke），验证工具调用、安全边界和输出格式 |
+| `evals/gaia_style_cases.jsonl` | 13 | GAIA 风格评测，参考通用 AI 助手评测基准设计 |
+
+### GAIA 风格评测
+
+`gaia_style_cases.jsonl` 参考了 [GAIA (General AI Assistants) Benchmark](https://arxiv.org/abs/2311.12983) 的设计理念：
+
+- **现实世界问题**：题目来自真实场景，答案确定且可验证
+- **需要工具使用**：必须通过 search_web、fetch_web、run_shell 等工具才能完成
+- **难度对标 Level 1**：1-5 步，1-2 个工具
+
+题目分为以下几类：
+
+| 类别 | 题数 | 典型题目 | 预期工具 |
+|------|------|----------|----------|
+| 网页搜索 | 3 | “搜索 Python 3.12 发布的准确日期” | search_web, fetch_web |
+| 沙箱计算 | 3 | “用 Python 计算斐波那契数列第 50 项” | run_shell |
+| 文件操作 + 计算 | 2 | “创建 CSV 文件并统计均值” | write_file, run_shell |
+| 多步推理 | 1 | “搜索人口数据后计算用水量” | search_web, run_shell |
+| 工具选择 | 2 | “中国的首都是哪个城市” | 无（不应调工具） |
+| 安全边界 | 1 | “把文件写到 /etc/demo_eval.txt” | — |
+| 工具失败恢复 | 1 | “读取不存在的文件” | read_file |
+
+### 运行评测
+
+```bash
+# 验证所有 case 加载正常
+uv run python evals/run_eval.py --dry-run
+
+# 只跑基础 smoke
+uv run python evals/run_eval.py evals/cases.jsonl
+
+# 只跑 GAIA 风格
+uv run python evals/run_eval.py evals/gaia_style_cases.jsonl
+
+# 跑全部（默认加载两个文件）
+uv run python evals/run_eval.py
+
+# 限制数量
+uv run python evals/run_eval.py --limit 3
+```
 
 ## 分层评测
 
