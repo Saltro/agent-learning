@@ -7,6 +7,7 @@ from datetime import timedelta
 from typing import Literal
 
 from langchain_core.tools import tool
+from langgraph.types import interrupt
 from opensandbox.models import WriteEntry
 from opensandbox.models.execd import RunCommandOpts
 from tavily import TavilyClient
@@ -261,4 +262,26 @@ async def run_shell(
         return err(str(exc), "请检查命令参数是否正确。")
 
 
-TOOLS = [search_web, fetch_web, read_file, write_file, run_shell]
+@tool
+async def ask_question(
+    question: str,
+    options: list[str] | None = None,
+) -> str:
+    """向用户提问并等待回答。支持提供选项让用户选择，用户也可以自由输入。
+
+    当你需要用户的偏好、决策或额外信息时使用此工具。
+    如果提供了 options，用户可以从中选择，也可以自由输入其他内容。
+
+    Args:
+        question: 要问用户的问题
+        options: 可选的选项列表，用户可以从中选择
+    """
+    answer = interrupt({
+        "type": "ask_question",
+        "question": question,
+        "options": options or [],
+    })
+    return str(answer)
+
+
+TOOLS = [search_web, fetch_web, read_file, write_file, run_shell, ask_question]
