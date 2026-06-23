@@ -58,6 +58,14 @@ async def get_sandbox() -> Sandbox:
     global _sandbox
 
     if _sandbox is not None:
+        # 检查沙箱是否还活着，超时回收后需要重建
+        try:
+            await _sandbox.commands.run("echo ok", timeout=timedelta(seconds=5))
+        except Exception:
+            print("Sandbox - Expired - recreating")
+            _sandbox = None
+
+    if _sandbox is not None:
         return _sandbox
 
     sandbox = await create_sandbox()

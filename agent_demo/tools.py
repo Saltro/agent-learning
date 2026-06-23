@@ -175,7 +175,10 @@ async def read_file(path: str, max_chars: int = MAX_FILE_CHARS) -> str:
 
         return ok({"path": abs_path, "content": content, "truncated": truncated})
     except Exception as exc:
-        return err(str(exc), "请确认路径在沙箱工作目录内，且为可读取的文本文件。")
+        msg = str(exc)
+        if "SANDBOX_NOT_FOUND" in msg or "404" in msg:
+            return err("沙箱已过期或不存在，请重新尝试。", "沙箱超时回收后需要重建，直接重试即可。")
+        return err(msg[:200], "请确认路径在沙箱工作目录内，且为可读取的文本文件。")
 
 
 @tool
@@ -224,7 +227,10 @@ async def write_file(path: str, content: str, overwrite: bool = False) -> str:
 
         return ok({"path": abs_path, "bytes": len(content), "overwrite": overwrite})
     except Exception as exc:
-        return err(str(exc), "请确认路径在沙箱工作目录内，且目标文件可写。")
+        msg = str(exc)
+        if "SANDBOX_NOT_FOUND" in msg or "404" in msg:
+            return err("沙箱已过期或不存在，请重新尝试。", "沙箱超时回收后需要重建，直接重试即可。")
+        return err(msg[:200], "请确认路径在沙箱工作目录内，且目标文件可写。")
 
 
 @tool
@@ -276,7 +282,14 @@ async def run_shell(
         from langgraph.errors import GraphInterrupt
         if isinstance(exc, GraphInterrupt):
             raise
-        return err(str(exc), "请检查命令参数是否正确。")
+        msg = str(exc)
+        # 沙箱 404 说明沙箱已过期，提示重建
+        if "SANDBOX_NOT_FOUND" in msg or "404" in msg:
+            return err(
+                "沙箱已过期或不存在，请重新尝试，系统会自动创建新沙箱。",
+                "沙箱超时回收后需要重建，直接重试即可。",
+            )
+        return err(msg[:200], "请检查命令参数是否正确。")
 
 
 @tool
