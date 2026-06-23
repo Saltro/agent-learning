@@ -27,7 +27,7 @@ WEB_SEARCH_RESULTS = 8
 MAX_WEB_SNIPPET_CHARS = 1_000
 MAX_WEB_CONTENT_CHARS = 16_000
 
-SUBAGENT_MAX_TURNS = 5
+SUBAGENT_MAX_TURNS = 0  # 0 表示不限制，由 LLM 自行决定何时完成
 
 # ---- LLM 成本估算（美元 / 1k tokens）----
 # 默认按 gpt-4o-mini 定价，可通过环境变量覆盖

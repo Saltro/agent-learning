@@ -69,7 +69,12 @@ async def run_subagent(task: str, context: str = "") -> str:
     final_summary = ""
 
     try:
-        for turn in range(SUBAGENT_MAX_TURNS):
+        turn = 0
+        while True:
+            turn += 1
+            # 安全上限：即使不限制轮数，也防止无限循环
+            if SUBAGENT_MAX_TURNS > 0 and turn > SUBAGENT_MAX_TURNS:
+                break
             # 流式调用 LLM，逐 token 输出子代理的文本
             answer_started = False
             response_content = ""
