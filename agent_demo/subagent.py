@@ -2,14 +2,22 @@
 
 子代理拥有自己的消息历史和工具调用轨迹，与主代理完全隔离。
 完成后只返回简洁总结给主代理，避免子代理的详细工具调用占用主代理上下文。
+执行过程中通过缩进+暗淡青色的 UI 区分子代理输出与主代理输出。
 """
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.prebuilt import ToolNode
 
 from .config import SUBAGENT_MAX_TURNS
 from .json_utils import err, ok
 from .tools import TOOLS as BASE_TOOLS
+from .ui import (
+    print_subagent_end,
+    print_subagent_start,
+    print_subagent_text,
+    print_subagent_tool_call,
+    print_subagent_tool_result,
+)
 
 SUBAGENT_SYSTEM_PROMPT = """你是一个子代理，负责完成主代理委派给你的子任务。
 
@@ -29,6 +37,7 @@ async def run_subagent(task: str, context: str = "") -> str:
     """在独立上下文中运行子代理，返回结果摘要。
 
     子代理内部循环：LLM 调用 → 工具执行 → 重复，最多 SUBAGENT_MAX_TURNS 轮。
+    执行过程中通过 UI 函数输出缩进+暗淡青色的进度信息。
     """
     from .graph import llm  # 复用主代理的 LLM 实例，避免重复创建
 
@@ -41,20 +50,46 @@ async def run_subagent(task: str, context: str = "") -> str:
     else:
         messages.append(HumanMessage(content=task))
 
-    for _ in range(SUBAGENT_MAX_TURNS):
+    print_subagent_start(task)
+
+    for turn in range(SUBAGENT_MAX_TURNS):
+        # 流式调用 LLM，逐 token 输出子代理的文本
+        answer_started = False
+        response_content = ""
         response = await llm_with_tools.ainvoke(messages)
+
+        # 收集响应内容
+        response_content = response.content or ""
+        if response_content and not getattr(response, "tool_calls", None):
+            # 子代理有文本输出且没有工具调用，显示文本
+            print_subagent_text(f"  {response_content[:200]}")
+
         messages.append(response)
 
         if not getattr(response, "tool_calls", None):
             # 没有工具调用，子代理完成
-            return response.content or ""
+            print_subagent_end(response_content)
+            return response_content or ""
 
+        # 显示子代理的工具调用
+        for call in response.tool_calls:
+            print_subagent_tool_call(call.get("name", "unknown"), call.get("args", {}))
+
+        # 执行工具
         tool_results = await tool_node.ainvoke({"messages": messages})
         for msg in tool_results.get("messages", []):
             messages.append(msg)
+            if isinstance(msg, ToolMessage):
+                print_subagent_tool_result(
+                    msg.name or "unknown",
+                    msg.content,
+                )
 
     # 达到最大轮数，返回最后一条 AI 消息
     last = messages[-1]
     if isinstance(last, AIMessage) and last.content:
+        print_subagent_end(last.content)
         return last.content
-    return "子代理达到最大轮数限制，未能完成任务。"
+    result = "子代理达到最大轮数限制，未能完成任务。"
+    print_subagent_end(result)
+    return result

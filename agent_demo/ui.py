@@ -184,3 +184,62 @@ def print_ask_question(question: str, options: list[str] | None = None) -> None:
 def print_shell_approval(command: str) -> None:
     """显示待审批的 shell 命令。"""
     print(f"\n待审批命令: {command}")
+
+
+# ---- 子代理显示 ----
+# 使用 ANSI 颜色和缩进区分子代理输出与主代理输出
+
+_SUBAGENT_DIM = "\033[2m"       # 暗淡
+_SUBAGENT_CYAN = "\033[36m"     # 青色
+_SUBAGENT_RESET = "\033[0m"     # 重置
+
+
+def print_subagent_start(task: str) -> None:
+    """子代理开始执行时显示。"""
+    print(f"\n{_SUBAGENT_DIM}{_SUBAGENT_CYAN}  Subagent - Start - task={task[:80]}{_SUBAGENT_RESET}")
+
+
+def print_subagent_tool_call(name: str, args: dict[str, Any]) -> None:
+    """子代理的工具调用，缩进 + 暗淡青色。"""
+    args_text = json.dumps(args, ensure_ascii=False)
+    if len(args_text) > 300:
+        args_text = args_text[:300] + "..."
+    print(f"{_SUBAGENT_DIM}{_SUBAGENT_CYAN}    Tool - {name} - {args_text}{_SUBAGENT_RESET}")
+
+
+def print_subagent_tool_result(name: str, content: Any) -> None:
+    """子代理的工具结果，缩进 + 暗淡。"""
+    text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
+    summary = _compact_summary(text, max_len=120)
+    print(f"{_SUBAGENT_DIM}    Tool result - {name} - {summary}{_SUBAGENT_RESET}")
+
+
+def print_subagent_text(text: str) -> None:
+    """子代理的文本输出（流式 token 或最终回答片段）。"""
+    print(f"{_SUBAGENT_DIM}{_SUBAGENT_CYAN}{text}{_SUBAGENT_RESET}", end="", flush=True)
+
+
+def print_subagent_end(summary: str) -> None:
+    """子代理执行结束时显示。"""
+    compact = " ".join(summary.split())
+    if len(compact) > 150:
+        compact = compact[:150] + "..."
+    print(f"{_SUBAGENT_DIM}{_SUBAGENT_CYAN}  Subagent - Done - {compact}{_SUBAGENT_RESET}")
+
+
+def _compact_summary(text: str, max_len: int = 120) -> str:
+    """将工具结果压缩为简短摘要。"""
+    try:
+        payload = json.loads(text)
+        ok = payload.get("ok", True)
+        status = "ok" if ok else "err"
+        # 尝试提取关键信息
+        for key in ("command", "path", "url", "query", "error"):
+            val = payload.get(key)
+            if val:
+                return f"{status}; {key}={str(val)[:max_len]}"
+        keys = ", ".join(sorted(payload.keys()))
+        return f"{status}; keys=[{keys}]"
+    except Exception:
+        compact = " ".join(text.split())
+        return compact[:max_len] + ("..." if len(compact) > max_len else "")
