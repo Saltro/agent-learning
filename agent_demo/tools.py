@@ -12,6 +12,7 @@ from opensandbox.models import WriteEntry
 from opensandbox.models.execd import RunCommandOpts
 from tavily import TavilyClient
 
+from .approval import yolo_mode_var
 from .config import (
     MAX_FILE_CHARS,
     MAX_SHELL_OUTPUT_CHARS,
@@ -232,8 +233,20 @@ async def run_shell(
     timeout_sec: int = SHELL_TIMEOUT_SEC,
     max_output_chars: int = MAX_SHELL_OUTPUT_CHARS,
 ) -> str:
-    """在沙箱工作目录中执行 shell 命令。"""
+    """在沙箱工作目录中执行 shell 命令。非 yolo 模式下需要用户审批。"""
     try:
+        # 非 yolo 模式下，shell 命令需要用户审批
+        if not yolo_mode_var.get():
+            approval = interrupt({
+                "type": "shell_approval",
+                "command": command,
+                "timeout_sec": timeout_sec,
+            })
+            if approval == "reject":
+                return err("用户拒绝执行该命令", "命令已被用户拒绝。")
+            if isinstance(approval, str) and approval not in ("approve", "yes"):
+                command = approval  # 用户编辑后的命令
+
         sandbox = await get_sandbox()
         workspace_command = f"cd {shlex.quote(WORKSPACE_ROOT)} && {command}"
         execution = await sandbox.commands.run(
