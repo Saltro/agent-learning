@@ -28,3 +28,17 @@ MAX_WEB_SNIPPET_CHARS = 1_000
 MAX_WEB_CONTENT_CHARS = 16_000
 
 SUBAGENT_MAX_TURNS = 5
+
+# ---- LLM 成本估算（美元 / 1k tokens）----
+# 默认按 gpt-4o-mini 定价，可通过环境变量覆盖
+DEFAULT_LLM_INPUT_COST_PER_1K = 0.00015
+DEFAULT_LLM_OUTPUT_COST_PER_1K = 0.0006
+LLM_INPUT_COST_PER_1K = float(
+    os.getenv("LLM_INPUT_COST_PER_1K", str(DEFAULT_LLM_INPUT_COST_PER_1K))
+)
+LLM_OUTPUT_COST_PER_1K = float(
+    os.getenv("LLM_OUTPUT_COST_PER_1K", str(DEFAULT_LLM_OUTPUT_COST_PER_1K))
+)
+
+# 当前使用的模型名
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
