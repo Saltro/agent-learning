@@ -5,6 +5,8 @@
 执行过程中通过缩进+暗淡青色的 UI 区分子代理输出与主代理输出。
 """
 
+import contextvars
+
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.prebuilt import ToolNode
 
@@ -17,6 +19,11 @@ from .ui import (
     print_subagent_text,
     print_subagent_tool_call,
     print_subagent_tool_result,
+)
+
+# 用于在子代理中访问主代理的 LangfuseEnhancer
+langfuse_enhancer_var: contextvars.ContextVar[object | None] = contextvars.ContextVar(
+    "langfuse_enhancer", default=None
 )
 
 SUBAGENT_SYSTEM_PROMPT = """你是一个子代理，负责完成主代理委派给你的子任务。
@@ -41,6 +48,12 @@ async def run_subagent(task: str, context: str = "") -> str:
     """
     from .graph import llm  # 复用主代理的 LLM 实例，避免重复创建
 
+    # 获取 LangfuseEnhancer（如果主代理设置了）
+    langfuse_enhancer = langfuse_enhancer_var.get()
+    span_id = ""
+    if langfuse_enhancer is not None and hasattr(langfuse_enhancer, "start_subagent_span"):
+        span_id = langfuse_enhancer.start_subagent_span(task, context)
+
     llm_with_tools = llm.bind_tools(SUBAGENT_TOOLS)
     tool_node = ToolNode(SUBAGENT_TOOLS)
 
@@ -52,44 +65,54 @@ async def run_subagent(task: str, context: str = "") -> str:
 
     print_subagent_start(task)
 
-    for turn in range(SUBAGENT_MAX_TURNS):
-        # 流式调用 LLM，逐 token 输出子代理的文本
-        answer_started = False
-        response_content = ""
-        response = await llm_with_tools.ainvoke(messages)
+    success = True
+    final_summary = ""
 
-        # 收集响应内容
-        response_content = response.content or ""
-        if response_content and not getattr(response, "tool_calls", None):
-            # 子代理有文本输出且没有工具调用，显示文本
-            print_subagent_text(f"  {response_content[:200]}")
+    try:
+        for turn in range(SUBAGENT_MAX_TURNS):
+            # 流式调用 LLM，逐 token 输出子代理的文本
+            answer_started = False
+            response_content = ""
+            response = await llm_with_tools.ainvoke(messages)
 
-        messages.append(response)
+            # 收集响应内容
+            response_content = response.content or ""
+            if response_content and not getattr(response, "tool_calls", None):
+                # 子代理有文本输出且没有工具调用，显示文本
+                print_subagent_text(f"  {response_content[:200]}")
 
-        if not getattr(response, "tool_calls", None):
-            # 没有工具调用，子代理完成
-            print_subagent_end(response_content)
-            return response_content or ""
+            messages.append(response)
 
-        # 显示子代理的工具调用
-        for call in response.tool_calls:
-            print_subagent_tool_call(call.get("name", "unknown"), call.get("args", {}))
+            if not getattr(response, "tool_calls", None):
+                # 没有工具调用，子代理完成
+                final_summary = response_content or ""
+                print_subagent_end(final_summary)
+                return final_summary
 
-        # 执行工具
-        tool_results = await tool_node.ainvoke({"messages": messages})
-        for msg in tool_results.get("messages", []):
-            messages.append(msg)
-            if isinstance(msg, ToolMessage):
-                print_subagent_tool_result(
-                    msg.name or "unknown",
-                    msg.content,
-                )
+            # 显示子代理的工具调用
+            for call in response.tool_calls:
+                print_subagent_tool_call(call.get("name", "unknown"), call.get("args", {}))
 
-    # 达到最大轮数，返回最后一条 AI 消息
-    last = messages[-1]
-    if isinstance(last, AIMessage) and last.content:
-        print_subagent_end(last.content)
-        return last.content
-    result = "子代理达到最大轮数限制，未能完成任务。"
-    print_subagent_end(result)
-    return result
+            # 执行工具
+            tool_results = await tool_node.ainvoke({"messages": messages})
+            for msg in tool_results.get("messages", []):
+                messages.append(msg)
+                if isinstance(msg, ToolMessage):
+                    print_subagent_tool_result(
+                        msg.name or "unknown",
+                        msg.content,
+                    )
+
+        # 达到最大轮数，返回最后一条 AI 消息
+        last = messages[-1]
+        if isinstance(last, AIMessage) and last.content:
+            final_summary = last.content
+            print_subagent_end(final_summary)
+            return final_summary
+        final_summary = "子代理达到最大轮数限制，未能完成任务。"
+        success = False
+        print_subagent_end(final_summary)
+        return final_summary
+    finally:
+        if langfuse_enhancer is not None and span_id and hasattr(langfuse_enhancer, "end_subagent_span"):
+            langfuse_enhancer.end_subagent_span(span_id, final_summary, success)

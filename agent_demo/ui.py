@@ -14,7 +14,7 @@ from langchain_core.messages import BaseMessage
 from .config import INPUT_HISTORY_PATH
 from .conversations import conversation_messages, list_conversations
 
-SLASH_COMMANDS = ["/help", "/history", "/sessions", "/resume", "/new", "/exit", "/quit"]
+SLASH_COMMANDS = ["/help", "/history", "/sessions", "/resume", "/new", "/stats", "/graph", "/exit", "/quit"]
 
 
 class ChatInput:
@@ -65,6 +65,8 @@ def print_help() -> None:
     print("- /sessions：列出历史会话")
     print("- /resume <conversation_id>：切换到指定历史会话")
     print("- /new：开始一个新会话")
+    print("- /stats：显示当前会话累计统计（token、耗时、成本）")
+    print("- /graph：显示上一轮 LangGraph 执行路径")
     print("- /help：显示帮助")
 
 
@@ -243,3 +245,56 @@ def _compact_summary(text: str, max_len: int = 120) -> str:
     except Exception:
         compact = " ".join(text.split())
         return compact[:max_len] + ("..." if len(compact) > max_len else "")
+
+
+# ---- 统计信息输出 ----
+
+def print_stats_summary(stats: dict[str, Any]) -> None:
+    """输出会话累计统计摘要。
+
+    Args:
+        stats: SessionStats.session_summary() 返回的字典
+    """
+    print()
+    print("=" * 50)
+    print("会话统计汇总")
+    print("=" * 50)
+    print(f"轮次数:      {stats['turns']}")
+    print(f"总耗时:      {stats['total_duration']:.2f}s")
+    print(f"工具耗时:    {stats['tools_duration']:.2f}s")
+    print(f"LLM 耗时:    {stats['total_duration'] - stats['tools_duration']:.2f}s")
+    print("-" * 50)
+    print(f"Input tokens:  {stats['input_tokens']:,}")
+    print(f"Output tokens: {stats['output_tokens']:,}")
+    print(f"Total tokens:  {stats['total_tokens']:,}")
+    print("-" * 50)
+    print(f"输入单价:    ${stats['input_cost_per_1k']:.5f} / 1k tokens")
+    print(f"输出单价:    ${stats['output_cost_per_1k']:.5f} / 1k tokens")
+    print(f"累计成本:    ${stats['total_cost']:.6f}")
+    print("=" * 50)
+
+
+def print_turn_stats(turn_stats: Any) -> None:
+    """输出单轮统计摘要。
+
+    Args:
+        turn_stats: TurnStats 数据类实例
+    """
+    t = turn_stats
+    ttft_str = f" | TTFT {t.ttft:.2f}s" if t.ttft is not None else ""
+    print()
+    print(
+        f"Stats - Turn {t.turn_number} - "
+        f"Time {t.turn_duration:.1f}s | "
+        f"LLM {t.llm_duration:.1f}s | "
+        f"Tools {t.tools_duration:.1f}s"
+        f"{ttft_str}"
+    )
+    print(
+        f"Tokens - Input {t.token_usage.input_tokens} | "
+        f"Output {t.token_usage.output_tokens} | "
+        f"Total {t.token_usage.total_tokens}"
+    )
+    print(
+        f"Cost   - ${t.turn_cost:.5f} (total ${t.session_cost:.5f})"
+    )
