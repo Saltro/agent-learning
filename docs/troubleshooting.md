@@ -115,3 +115,51 @@ run_shell("for i in {1..10}; do python3 random_generator.py; done")
 - 工具返回保留用户原始 `command`，并增加 `workdir` 字段。
 - `run_shell` 的 `ok` 改为 `exit_code == 0`，让模型和 UI 都把非零退出码视为失败。
 - `Tool result` 摘要在存在 `exit_code` 时以 `exit_code == 0` 判断 Success/Failed。
+
+## interrupt() 在 ToolNode 内使用需要 checkpointer
+
+### 现象
+
+在 ToolNode 内调用 `interrupt()` 时抛出异常，agent 无法正常暂停等待外部输入。
+
+### 根因
+
+如果 graph 编译时没有 `checkpointer=MemorySaver()`，调用 `interrupt()` 会抛出异常。`interrupt()` 依赖 checkpointer 来保存和恢复 graph 状态。
+
+### 处理
+
+确保编译 graph 时传入 checkpointer：
+
+```python
+from langgraph.checkpoint.memory import MemorySaver
+
+graph.compile(checkpointer=MemorySaver())
+```
+
+## 子代理达到最大轮数限制
+
+### 现象
+
+子代理执行复杂任务时提前终止，最终答案不完整。
+
+### 根因
+
+子代理默认最多执行 `SUBAGENT_MAX_TURNS`（5）轮工具调用。如果任务复杂度超过此限制，子代理会在达到上限后停止。
+
+### 处理
+
+如果任务复杂度超过默认限制，可以在 `config.py` 中调大 `SUBAGENT_MAX_TURNS` 的值。
+
+## yolo 模式跳过审批
+
+### 现象
+
+每次执行 shell 命令都需要人工确认，影响自动化评测和演示效率。
+
+### 根因
+
+默认情况下，`run_shell` 工具在执行前会请求人工审批，防止误操作。
+
+### 处理
+
+启动时加 `--yolo` 参数可以跳过所有 shell 命令的人工审批。eval runner 默认在 yolo 模式下运行（通过 `yolo_mode_var.set(True)` 设置）。

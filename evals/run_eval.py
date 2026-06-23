@@ -24,6 +24,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from langchain_core.runnables import RunnableConfig
 
+from agent_demo.approval import yolo_mode_var
 from agent_demo.conversations import new_conversation
 from agent_demo.runner import run_turn
 from agent_demo.sandbox import cleanup_sandbox
@@ -112,8 +113,10 @@ def assert_case(
 
 async def run_case(case: dict[str, Any], show_stream: bool) -> EvalResult:
     reset_read_paths()
+    yolo_mode_var.set(True)
     conversation = new_conversation(case["input"])
     config = RunnableConfig({})
+    config["configurable"] = {"thread_id": case["id"]}
     transcript_buffer = io.StringIO()
     trace = TraceRecorder()
 

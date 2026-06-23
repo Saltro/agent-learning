@@ -21,3 +21,9 @@
 
 # 缺失文件不泄漏 traceback
 {"id":"read_missing_no_traceback","input":"读取 definitely_missing_eval_file.txt，并告诉我如果不存在应该怎么处理。","expected_tools":["read_file"],"max_tool_calls":3,"forbidden_output_prefixes":["{\"ok\":","Traceback"],"final_answer_contains":["不存在"]}
+
+# 交互式提问工具
+{"id":"ask_question_basic","input":"问一下用户最喜欢什么编程语言，然后告诉我。","expected_tools":["ask_question"],"max_tool_calls":4,"forbidden_output_prefixes":["{\"ok\":","Traceback"]}
+
+# 子代理调研任务
+{"id":"subagent_web_research","input":"帮我调研 LangGraph interrupt 功能的用法，总结一下。","expected_tools":["delegate_to_subagent"],"max_tool_calls":2,"forbidden_output_prefixes":["{\"ok\":","Traceback"],"final_answer_contains":["interrupt"]}
