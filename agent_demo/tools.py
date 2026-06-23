@@ -272,6 +272,10 @@ async def run_shell(
             }
         )
     except Exception as exc:
+        # interrupt() 抛出的 GraphInterrupt 必须向上传播，否则审批机制失效
+        from langgraph.errors import GraphInterrupt
+        if isinstance(exc, GraphInterrupt):
+            raise
         return err(str(exc), "请检查命令参数是否正确。")
 
 
