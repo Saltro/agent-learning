@@ -297,4 +297,31 @@ async def ask_question(
     return str(answer)
 
 
-TOOLS = [search_web, fetch_web, read_file, write_file, run_shell, ask_question]
+@tool
+async def delegate_to_subagent(
+    task: str,
+    context: str = "",
+) -> str:
+    """将子任务委派给子代理执行。子代理拥有独立的上下文，不会占用主代理的上下文窗口。
+
+    适用于以下场景：
+    - 需要搜索和阅读多个网页的调研任务
+    - 需要多步工具调用的复杂操作
+    - 主代理希望保持上下文精简时
+
+    子代理完成后会返回简洁的总结，主代理只看到总结结果。
+
+    Args:
+        task: 要委派给子代理的任务描述
+        context: 可选的背景信息，帮助子代理理解任务上下文
+    """
+    from .subagent import run_subagent
+
+    try:
+        summary = await run_subagent(task, context)
+        return ok({"task": task, "summary": summary})
+    except Exception as exc:
+        return err(str(exc), "子代理执行失败，可以尝试直接在主代理中完成。")
+
+
+TOOLS = [search_web, fetch_web, read_file, write_file, run_shell, ask_question, delegate_to_subagent]
