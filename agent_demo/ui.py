@@ -41,6 +41,22 @@ class ChatInput:
         value = await self._session.prompt_async("\n你: ")
         return value.strip()
 
+    async def prompt_approval(self) -> str:
+        """等待用户审批（y/n/e）。"""
+        if self._session is None:
+            return input("  执行该命令? [y/n/e(编辑)]: ").strip().lower()
+        value = await self._session.prompt_async("  执行该命令? [y/n/e(编辑)]: ")
+        return value.strip().lower()
+
+    async def prompt_edit(self, default: str) -> str:
+        """让用户编辑命令。返回编辑后的命令，空输入返回空字符串。"""
+        if self._session is None:
+            print(f"  原始命令: {default}")
+            return input("  编辑后: ").strip()
+        # prompt-toolkit 支持默认值编辑
+        value = await self._session.prompt_async("  编辑命令: ", default=default)
+        return value.strip()
+
 
 def print_help() -> None:
     print("可用命令：")
@@ -155,3 +171,16 @@ def summarize_tool_result(content: Any) -> str:
 
 def print_tool_result(name: str, content: Any) -> None:
     print(f"Tool result - {name} - {summarize_tool_result(content)}")
+
+
+def print_ask_question(question: str, options: list[str] | None = None) -> None:
+    """显示 agent 向用户提出的问题。"""
+    print(f"\nAgent 提问: {question}")
+    if options:
+        for i, opt in enumerate(options, start=1):
+            print(f"  {i}. {opt}")
+
+
+def print_shell_approval(command: str) -> None:
+    """显示待审批的 shell 命令。"""
+    print(f"\n待审批命令: {command}")

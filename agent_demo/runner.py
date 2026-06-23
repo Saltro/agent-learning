@@ -7,7 +7,9 @@ from typing import Any
 from langchain_core.messages import BaseMessage, HumanMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langfuse.langchain import CallbackHandler
+from langgraph.types import Command
 
+from .approval import handle_interrupt, yolo_mode_var
 from .conversations import (
     conversation_messages,
     conversation_path,
@@ -35,16 +37,19 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="OpenSandbox + LangGraph Agent")
     subparsers = parser.add_subparsers(dest="command")
 
-    subparsers.add_parser("new", help="新建会话")
+    new_parser = subparsers.add_parser("new", help="新建会话")
+    new_parser.add_argument("--yolo", action="store_true", help="跳过所有人工审批（shell 命令直接执行）")
+
     subparsers.add_parser("list", help="列出历史会话")
 
     resume_parser = subparsers.add_parser("resume", help="继续历史会话")
     resume_parser.add_argument("conversation_id", help="会话 ID")
+    resume_parser.add_argument("--yolo", action="store_true", help="跳过所有人工审批")
 
     show_parser = subparsers.add_parser("show", help="查看历史会话消息")
     show_parser.add_argument("conversation_id", help="会话 ID")
 
-    parser.set_defaults(command="new")
+    parser.set_defaults(command="new", yolo=False)
     return parser.parse_args()
 
 
@@ -101,68 +106,85 @@ async def run_turn(
     tool_names: dict[str, str] = {}
     answer_started = False
 
-    async for stream_mode, payload in APP.astream(
-        initial_state,
-        config=config,
-        stream_mode=["messages", "values"],
-    ):
-        if stream_mode == "messages":
-            chunk, _metadata = payload
-            # `messages` stream includes ToolMessage payloads as well as model
-            # chunks. ToolMessage content is JSON meant for the model, not text
-            # meant for the user, so the UI summarizes it in the `values` path.
-            if isinstance(chunk, ToolMessage) or getattr(chunk, "type", None) == "tool":
-                continue
-            content = getattr(chunk, "content", "")
-            if not isinstance(content, str) or not content:
-                continue
-            if not answer_started:
-                print("\n助手: ", end="", flush=True)
-                answer_started = True
-            print(content, end="", flush=True)
-            continue
+    # 当前要传入 graph 的输入。首次为 initial_state，interrupt 恢复时为 Command(resume=...)。
+    graph_input: AgentState | Command = initial_state
 
-        state = payload
-        final_state = state
-        messages = state["messages"]
-        last_message = messages[-1]
-
-        if getattr(last_message, "tool_calls", None):
-            if answer_started:
-                print()
-            for call in last_message.tool_calls:
-                call_id = call.get("id", "")
-                if call_id in seen_tool_call_ids:
+    while True:
+        async for stream_mode, payload in APP.astream(
+            graph_input,
+            config=config,
+            stream_mode=["messages", "values"],
+        ):
+            if stream_mode == "messages":
+                chunk, _metadata = payload
+                if isinstance(chunk, ToolMessage) or getattr(chunk, "type", None) == "tool":
                     continue
-                seen_tool_call_ids.add(call_id)
-                tool_names[call_id] = call.get("name", "unknown")
-                print_tool_call(call.get("name", "unknown"), call.get("args", {}))
+                content = getattr(chunk, "content", "")
+                if not isinstance(content, str) or not content:
+                    continue
+                if not answer_started:
+                    print("\n助手: ", end="", flush=True)
+                    answer_started = True
+                print(content, end="", flush=True)
+                continue
+
+            state = payload
+            final_state = state
+            messages = state["messages"]
+            last_message = messages[-1]
+
+            if getattr(last_message, "tool_calls", None):
+                if answer_started:
+                    print()
+                for call in last_message.tool_calls:
+                    call_id = call.get("id", "")
+                    if call_id in seen_tool_call_ids:
+                        continue
+                    seen_tool_call_ids.add(call_id)
+                    tool_names[call_id] = call.get("name", "unknown")
+                    print_tool_call(call.get("name", "unknown"), call.get("args", {}))
+                    if trace:
+                        trace.record(
+                            "tool_call",
+                            conversation_id=conversation["id"],
+                            call_id=call_id,
+                            name=call.get("name", "unknown"),
+                            args=call.get("args", {}),
+                        )
+                answer_started = False
+                continue
+
+            if isinstance(last_message, ToolMessage):
+                name = _tool_name_by_id(tool_names, last_message)
+                print_tool_result(name, last_message.content)
                 if trace:
+                    p = parse_tool_payload(last_message.content)
                     trace.record(
-                        "tool_call",
+                        "tool_result",
                         conversation_id=conversation["id"],
-                        call_id=call_id,
-                        name=call.get("name", "unknown"),
-                        args=call.get("args", {}),
+                        call_id=getattr(last_message, "tool_call_id", ""),
+                        name=name,
+                        ok=p.get("ok"),
+                        payload=p,
                     )
-            answer_started = False
+                answer_started = False
+                continue
+
+        # 检查是否有 interrupt：graph 因 interrupt() 暂停后，state 中会出现 __interrupt__
+        if final_state is not None and final_state.get("__interrupt__"):
+            chat_input = ChatInput()
+            interrupts = final_state["__interrupt__"]
+            for intr in interrupts:
+                interrupt_value = intr.value
+                answer = await handle_interrupt(interrupt_value, chat_input)
+                # 用 Command(resume=...) 恢复 graph 执行
+                graph_input = Command(resume=answer)
+                # 重置 answer_started，因为恢复后可能有新的输出
+                answer_started = False
             continue
 
-        if isinstance(last_message, ToolMessage):
-            name = _tool_name_by_id(tool_names, last_message)
-            print_tool_result(name, last_message.content)
-            if trace:
-                payload = parse_tool_payload(last_message.content)
-                trace.record(
-                    "tool_result",
-                    conversation_id=conversation["id"],
-                    call_id=getattr(last_message, "tool_call_id", ""),
-                    name=name,
-                    ok=payload.get("ok"),
-                    payload=payload,
-                )
-            answer_started = False
-            continue
+        # 没有 interrupt，graph 执行完毕
+        break
 
     if final_state is None:
         raise RuntimeError("Graph 未返回最终状态")
@@ -182,11 +204,14 @@ async def run_turn(
     return final_state["messages"]
 
 
-async def chat_loop(conversation: dict[str, Any]) -> None:
+async def chat_loop(conversation: dict[str, Any], yolo: bool = False) -> None:
+    yolo_mode_var.set(yolo)
     langfuse_handler = build_langfuse_handler()
     config = RunnableConfig(
         {"callbacks": [langfuse_handler]} if langfuse_handler else {}
     )
+    # MemorySaver checkpointer 需要 thread_id 来隔离不同会话的状态
+    config["configurable"] = {"thread_id": conversation["id"]}
     chat_input = ChatInput()
     reset_read_paths()
     announce(conversation)
@@ -275,4 +300,4 @@ async def main() -> None:
     else:
         conversation = new_conversation()
 
-    await chat_loop(conversation)
+    await chat_loop(conversation, yolo=args.yolo)
